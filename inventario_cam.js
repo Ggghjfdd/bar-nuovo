@@ -1,8 +1,8 @@
 /* ============================================================
    INVENTARIO CON FOTOCAMERA DEL TELEFONO
    - legge i barcode con la telecamera (BarcodeDetector del telefono, oppure ZXing se manca)
-   - dopo ogni lettura chiede la quantità
-   - elenco di TUTTI i prodotti: "da contare" / "contati", con ricerca per quelli senza barcode
+   - pagina blu come l'ordine: elenco di TUTTI i prodotti, su ogni riga si scrive solo la quantità (−/+), niente pop-up
+   - la fotocamera è facoltativa: il barcode letto porta alla riga giusta
    - la conta si salva sul telefono (stessa chiave dell'inventario con pistola)
    - APPLICA corregge le giacenze con rettifica_giacenza, come l'inventario normale
    Usa le funzioni globali dell'app: supa, S, $, esc, resolve, askConfirm, showWarning,
@@ -13,7 +13,7 @@
 const KEY = 'bt_inventario_v1';
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
 const nomeP = p => ((p.marca||'')+' '+(p.nome||'')).trim();
-const C = { counts:new Map(), tab:'todo', q:'', stream:null, det:null, zx:null, cv:null, timer:0,
+const C = { counts:new Map(), tab:'all', q:'', stream:null, det:null, zx:null, cv:null, timer:0,
             paused:false, working:false, last:'', lastTs:0, notFound:'', notFoundTs:0, cur:null, applying:false,
             invId:null, srv:'?', syncT:0, syncBusy:false, dirty:false };
 
@@ -52,11 +52,7 @@ async function doSync(){
   C.syncBusy=false; paintSub();
 }
 async function flush(){ clearTimeout(C.syncT); if(C.dirty && C.srv!=='off'){ await doSync(); } }
-function paintSub(){
-  const el=$('icSub'); if(!el) return;
-  const tot=S.inv.length, n=[...C.counts.keys()].filter(k=>S.byCode.has(k)).length;
-  el.textContent = n+' contati su '+tot+' · ne mancano '+Math.max(0,tot-n)+'  '+srvLabel();
-}
+function paintSub(){ const el=$('icSub'); if(el) el.textContent = srvLabel() || 'Scrivi solo i pacchetti: si salva da solo'; }
 /* all'apertura: riprende la conta lasciata a metà dal server e la unisce a quella locale */
 async function resumeFromServer(){
   try{
@@ -77,111 +73,116 @@ async function resumeFromServer(){
   }
 }
 
-/* ---------- schermata ---------- */
+/* ---------- schermata (stile "ordine": blu scuro, elenco completo, si scrive solo la quantita') ---------- */
 function ensure(){
   if($('icModal')) return;
   document.body.insertAdjacentHTML('beforeend', `
-  <div id="icModal" class="modal hidden fixed inset-0 bg-white z-[260] flex flex-col">
-    <div class="px-4 py-3 border-b flex items-center justify-between gap-3 bg-slate-900 text-white">
-      <div><h3 class="font-black text-[16px]">INVENTARIO FOTOCAMERA</h3><p id="icSub" class="text-[12px] text-slate-300"></p></div>
-      <button data-ic="close" class="w-10 h-10 min-h-0 bg-white/15 rounded-full font-black text-[18px]">×</button>
+  <div id="icModal" class="modal hidden fixed inset-0 z-[260] flex flex-col text-white" style="background:#0A1A3A;padding-top:env(safe-area-inset-top)">
+    <div class="px-4 py-3 flex items-center justify-between gap-2" style="background:#06122B">
+      <div class="min-w-0"><h3 class="font-black text-[18px] leading-tight">INVENTARIO DI ANDREA</h3><p id="icSub" class="text-[11px] text-slate-300 mt-1"></p></div>
+      <button data-ic="close" aria-label="Salva ed esci" class="shrink-0 w-12 h-12 min-h-0 bg-white/15 rounded-full font-black text-[22px]">✕</button>
     </div>
-    <div class="h-2 bg-slate-200"><div id="icBar" class="h-2 bg-emerald-500" style="width:0%"></div></div>
-    <div class="relative bg-black" style="height:32vh;min-height:190px">
+    <div class="px-3 py-2 bg-yellow-300 flex items-center justify-between gap-3">
+      <div><p class="text-[11px] font-black text-slate-700">CONTATI</p><p id="icTot" class="font-black text-[24px] leading-tight text-slate-900"></p></div>
+      <p id="icMiss" class="font-black text-[15px] text-slate-900 text-right"></p>
+    </div>
+    <div class="h-1.5 bg-slate-700"><div id="icBar" class="h-1.5 bg-emerald-400" style="width:0%"></div></div>
+    <div id="icCamBox" class="hidden relative bg-black" style="height:26vh;min-height:150px">
       <video id="icVideo" playsinline muted class="w-full h-full object-cover"></video>
-      <div id="icGuide" class="absolute inset-0 pointer-events-none flex items-center justify-center">
-        <div class="w-[78%] h-[46%] border-4 border-emerald-400/90 rounded-2xl relative"><div class="absolute left-2 right-2 top-1/2 h-[3px] bg-red-500/80"></div></div>
-      </div>
-      <div id="icStatus" class="absolute left-0 right-0 bottom-0 bg-black/70 text-white text-[12px] font-bold px-3 py-2 text-center"></div>
-      <button id="icCamBtn" data-ic="cam" class="absolute inset-0 m-auto w-64 h-14 min-h-0 bg-emerald-500 text-white rounded-2xl font-black text-[15px]">📷 ACCENDI LA FOTOCAMERA</button>
+      <div class="absolute inset-0 pointer-events-none flex items-center justify-center"><div class="w-[78%] h-[50%] border-4 border-emerald-400/90 rounded-2xl relative"><div class="absolute left-2 right-2 top-1/2 h-[3px] bg-red-500/80"></div></div></div>
+      <div id="icStatus" class="absolute left-0 right-0 bottom-0 bg-black/70 text-white text-[12px] font-bold px-3 py-1.5 text-center"></div>
     </div>
-    <div class="px-3 pt-3 flex gap-2">
-      <button data-ic="tabTodo" id="icTabTodo" class="flex-1 rounded-xl py-3 font-black text-[13px] min-h-0"></button>
-      <button data-ic="tabDone" id="icTabDone" class="flex-1 rounded-xl py-3 font-black text-[13px] min-h-0"></button>
+    <div class="px-3 pt-2 flex gap-2">
+      <input id="icSearch" type="search" placeholder="Cerca per nome..." class="flex-1 min-w-0 bg-white text-slate-900 border-2 border-white rounded-xl px-3 py-3 font-bold text-[14px]">
+      <button id="icCamBtn" data-ic="cam" aria-label="Fotocamera" class="shrink-0 w-12 min-h-0 rounded-xl font-black text-[20px] bg-white text-slate-900">📷</button>
+      <button id="icToggle" data-ic="toggle" class="shrink-0 px-3 rounded-xl font-black text-[12px] min-h-0 bg-white text-slate-900"></button>
     </div>
-    <div class="px-3 pt-2"><input id="icSearch" type="search" placeholder="Cerca per nome (anche senza barcode)..." class="w-full bg-slate-50 border-2 rounded-xl px-3 py-3 font-bold text-[14px]"></div>
     <div id="icList" class="flex-1 overflow-auto px-3 py-2 space-y-2"></div>
-    <div class="px-3 pt-2 text-center"><button data-ic="restart" class="text-[11px] underline text-slate-400 min-h-0">Ricomincia la conta da zero</button></div>
-    <div class="p-3 border-t bg-white grid grid-cols-2 gap-2">
-      <button data-ic="zero" class="border-2 border-slate-300 rounded-xl py-3 font-black text-[12px] min-h-0">NON CONTATI = 0</button>
-      <button data-ic="apply" id="icApply" class="rounded-xl py-3 font-black text-[13px] min-h-0">HO FINITO · APPLICA</button>
-    </div>
-    <div id="icCard" class="hidden absolute inset-0 bg-black/60 flex items-end">
-      <div class="bg-white w-full rounded-t-3xl p-5 shadow-2xl">
-        <p class="text-[11px] font-black text-slate-400">PRODOTTO TROVATO</p>
-        <h4 id="icName" class="font-black text-[19px] leading-tight"></h4>
-        <p id="icInfo" class="text-[12px] text-slate-500 font-bold mt-1"></p>
-        <label class="block mt-4 font-black text-[13px]">QUANTI PACCHETTI HAI?</label>
-        <div class="flex items-center gap-2 mt-1">
-          <button data-ic="minus" class="w-14 h-14 min-h-0 bg-slate-100 rounded-2xl font-black text-[26px]">−</button>
-          <input id="icQty" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="off" class="flex-1 min-w-0 h-14 text-center border-4 border-orange-400 rounded-2xl font-black text-[28px] bg-yellow-50 outline-none">
-          <button data-ic="plus" class="w-14 h-14 min-h-0 bg-slate-100 rounded-2xl font-black text-[26px]">+</button>
-        </div>
-        <div class="grid grid-cols-2 gap-2 mt-4">
-          <button data-ic="cancelCard" class="border-2 border-slate-300 rounded-2xl py-4 font-black text-[14px] min-h-0">ANNULLA</button>
-          <button data-ic="saveCard" id="icSave" class="bg-emerald-500 text-white rounded-2xl py-4 font-black text-[14px] min-h-0">SALVA E CONTINUA</button>
-        </div>
+    <div class="p-3 border-t" style="border-color:#25427A;background:#06122B">
+      <div class="grid grid-cols-2 gap-2">
+        <button data-ic="zero" class="border-2 border-slate-400 text-white rounded-xl py-3 font-black text-[12px] min-h-0">NON CONTATI = 0</button>
+        <button data-ic="apply" id="icApply" class="rounded-xl py-3 font-black text-[13px] min-h-0">HO FINITO · APPLICA</button>
       </div>
+      <p class="text-center mt-1"><button data-ic="restart" class="text-[11px] underline text-slate-400 min-h-0">Ricomincia la conta da zero</button></p>
     </div>
   </div>`);
   const m=$('icModal');
-  m.addEventListener('click', e=>{ const el=e.target.closest('[data-ic]'); if(!el) return; const f=ACT[el.dataset.ic]; if(f) f(el.dataset.v); });
-  $('icSearch').addEventListener('input', e=>{ C.q=e.target.value; renderList(); });
-  $('icQty').addEventListener('input', e=>{ e.target.value=e.target.value.replace(/\D/g,''); });
-  $('icQty').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); saveCard(); } });
+  m.addEventListener('click', e=>{ const el=e.target.closest('[data-ic]'); if(!el) return; const f=ACT[el.dataset.ic]; if(f) f(el.dataset.c); });
+  m.addEventListener('input', e=>{
+    const t=e.target;
+    if(t.id==='icSearch'){ C.q=t.value; renderList(); return; }
+    if(t.dataset && t.dataset.icq){ t.value=t.value.replace(/\D/g,'').slice(0,5); setQ(t.dataset.icq, t.value, true); }
+  });
+  m.addEventListener('keydown', e=>{
+    if(e.key==='Enter' && e.target.dataset && e.target.dataset.icq){
+      e.preventDefault();
+      const all=[...document.querySelectorAll('#icList input[data-icq]')], i=all.indexOf(e.target);
+      if(all[i+1]) all[i+1].focus(); else e.target.blur();
+    }
+  });
+  m.addEventListener('focusin', e=>{ if(e.target.dataset && e.target.dataset.icq) setTimeout(()=>{ try{ e.target.select(); }catch(x){} },30); });
 }
 
 function status(t){ const s=$('icStatus'); if(s) s.textContent=t||''; }
+const nContati = () => [...C.counts.keys()].filter(k=>S.byCode.has(k)).length;
 
-function render(){
-  const tot=S.inv.length, n=[...C.counts.keys()].filter(k=>S.byCode.has(k)).length;
+function paintTot(){
+  if(!$('icModal')) return;
+  const tot=S.inv.length, n=nContati();
   paintSub();
+  $('icTot').textContent = n+' su '+tot;
+  $('icMiss').innerHTML = (tot-n>0? 'ne mancano '+(tot-n) : '🎉 tutti contati');
   $('icBar').style.width = (tot? Math.round(n*100/tot):0)+'%';
-  const on='bg-slate-900 text-white', off='bg-slate-100 text-slate-600';
-  $('icTabTodo').className='flex-1 rounded-xl py-3 font-black text-[13px] min-h-0 '+(C.tab==='todo'?on:off);
-  $('icTabDone').className='flex-1 rounded-xl py-3 font-black text-[13px] min-h-0 '+(C.tab==='done'?on:off);
-  $('icTabTodo').textContent='DA CONTARE ('+Math.max(0,tot-n)+')';
-  $('icTabDone').textContent='CONTATI ('+n+')';
-  $('icApply').className='rounded-xl py-3 font-black text-[13px] min-h-0 '+(n?'bg-emerald-500 text-white':'bg-slate-200 text-slate-400');
-  renderList();
+  $('icToggle').textContent = C.tab==='todo' ? 'TUTTI I PRODOTTI' : 'SOLO DA CONTARE ('+Math.max(0,tot-n)+')';
+  $('icApply').className='rounded-xl py-3 font-black text-[13px] min-h-0 '+(n?'bg-emerald-500 text-white':'bg-slate-600 text-slate-300');
 }
+function render(){ paintTot(); renderList(); }
 
+const rowCls = done => done ? 'bg-emerald-900 border-emerald-400' : 'border-[#25427A]';
+function rowHtml(p){
+  const c=esc(p.code), k=C.counts.get(p.code), done=!!k, noBc=/^NOBARCODE_/.test(p.code);
+  return `<div data-row="${c}" style="${done?'':'background:#13294F'}" class="${rowCls(done)} border rounded-xl p-2.5 flex items-center gap-2">
+    <div class="min-w-0 flex-1"><p class="font-bold text-[13px] break-words text-white">${esc(nomeP(p))}</p>${noBc?'<p class="text-[10px] font-bold text-slate-400">senza barcode: cercalo per nome</p>':''}</div>
+    <button data-ic="minus" data-c="${c}" aria-label="Uno in meno" class="w-12 h-12 min-h-0 bg-white text-slate-900 rounded-full font-black text-[22px]">−</button>
+    <input data-icq="${c}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="off" placeholder="–" value="${done?k.counted:''}" aria-label="Pacchetti contati" class="w-16 h-12 text-center border-2 border-slate-300 rounded-xl font-black text-[20px] bg-white text-slate-900">
+    <button data-ic="plus" data-c="${c}" aria-label="Uno in più" class="w-12 h-12 min-h-0 bg-yellow-400 text-slate-900 rounded-full font-black text-[22px]">+</button>
+  </div>`;
+}
 function renderList(){
+  const box=$('icList'); if(!box) return;
   const q=(C.q||'').toLowerCase().trim();
   let rows=S.inv.filter(p=>{
-    const done=C.counts.has(p.code);
-    if((C.tab==='done')!==done) return false;
+    if(C.tab==='todo' && C.counts.has(p.code)) return false;
     return !q || (nomeP(p)+' '+(p.codice_aams||'')).toLowerCase().includes(q);
   }).sort((a,b)=>nomeP(a).localeCompare(nomeP(b)));
-  const tot=rows.length; rows=rows.slice(0,200);
-  $('icList').innerHTML = rows.map(p=>{
-    const c=C.counts.get(p.code), noBc=/^NOBARCODE_/.test(p.code);
-    const sub = c ? `in sistema ${c.sys} → contati <b>${c.counted}</b>` : `in sistema ${p.qty}`+(noBc?' · <span class="text-orange-600">senza barcode: tocca per contare</span>':'');
-    return `<button data-ic="pick" data-v="${esc(p.code)}" class="w-full text-left rounded-xl border-2 p-3 min-h-0 ${c?'bg-emerald-50 border-emerald-300':'bg-slate-50'}"><b class="text-[13px]">${esc(nomeP(p))}</b><br><span class="text-[11px] text-slate-500">${sub}</span></button>`;
-  }).join('') || `<p class="text-center text-[13px] text-slate-400 py-8">${C.tab==='todo'?(q?'Nessun prodotto trovato':'🎉 Hai contato tutto!'):'Ancora nessun prodotto contato'}</p>`;
-  if(tot>200) $('icList').insertAdjacentHTML('beforeend', `<p class="text-center text-[11px] text-slate-400 py-2">Mostrati i primi 200: usa la ricerca</p>`);
+  box.innerHTML = rows.map(rowHtml).join('') ||
+    `<p class="text-center text-[13px] font-bold text-slate-300 py-10">${C.tab==='todo'&&!q?'🎉 Hai contato tutto!':'Nessun prodotto trovato'}</p>`;
 }
-
-/* ---------- scheda quantità ---------- */
-function showCard(p){
-  C.cur=p; C.paused=true;
-  const c=C.counts.get(p.code);
-  $('icName').textContent=nomeP(p);
-  $('icInfo').textContent='In sistema: '+p.qty+' pacchetti'+(c?' · già contato: '+c.counted+' (verrà sostituito)':'');
-  $('icQty').value = c? String(c.counted):'';
-  $('icCard').classList.remove('hidden');
-  setTimeout(()=>{ const i=$('icQty'); i.focus(); i.select(); }, 60);
+/* scrive la quantita' di UN prodotto: vuoto = non contato, 0 = contato zero. Non ridisegna l'elenco (si scrive veloce). */
+function setQ(code, v, fromInput){
+  const p=S.byCode.get(code); if(!p) return;
+  const s=String(v).trim();
+  if(s===''){ C.counts.delete(code); }
+  else { const n=Math.max(0,Math.min(99999,parseInt(s,10)||0)); const old=C.counts.get(code); C.counts.set(code,{counted:n,sys:old?old.sys:p.qty,ts:Date.now()}); }
+  save(); paintTot();
+  const row=document.querySelector('#icList [data-row="'+CSS.escape(code)+'"]');
+  if(row){
+    const k=C.counts.get(code), inp=row.querySelector('input');
+    if(inp && !fromInput) inp.value = k?String(k.counted):'';
+    row.className = rowCls(!!k)+' border rounded-xl p-2.5 flex items-center gap-2';
+    row.style.background = k ? '' : '#13294F';
+  }
 }
-function closeCard(){ C.cur=null; $('icCard').classList.add('hidden'); C.paused=false; C.lastTs=Date.now(); if(C.stream) status('Inquadra il prossimo barcode'); }
-function saveCard(){
-  const p=C.cur; if(!p) return;
-  const v=$('icQty').value.trim();
-  if(v===''){ toast('Scrivi la quantità','anche 0 se non ce ne sono',1400); return; }
-  const n=parseInt(v,10); if(isNaN(n)||n<0) return;
-  const old=C.counts.get(p.code);
-  C.counts.set(p.code, { counted:n, sys: old?old.sys:p.qty, ts:Date.now() });
-  save(); closeCard(); render();
-  toast(nomeP(p), 'contati: '+n, 900);
+function bump(code,d){ const k=C.counts.get(code); setQ(code, k? Math.max(0,k.counted+d) : (d>0?1:0)); }
+/* il barcode letto porta alla riga: la evidenzia e mette il cursore sulla quantita' */
+function goRow(p){
+  C.q=''; const s=$('icSearch'); if(s) s.value='';
+  if(C.tab==='todo' && C.counts.has(p.code)) C.tab='all';
+  renderList(); paintTot();
+  const row=document.querySelector('#icList [data-row="'+CSS.escape(p.code)+'"]'); if(!row) return;
+  row.scrollIntoView({block:'center'});
+  row.style.outline='4px solid #FACC15'; setTimeout(()=>{ row.style.outline=''; },1800);
+  const i=row.querySelector('input'); if(i){ i.focus(); try{ i.select(); }catch(e){} }
 }
 
 /* ---------- fotocamera ---------- */
@@ -199,6 +200,7 @@ async function engineInit(){
 }
 async function camStart(){
   if(C.stream) return;
+  $('icCamBox').classList.remove('hidden');
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ status('Fotocamera non disponibile su questo telefono/pagina: usa la ricerca per nome.'); return; }
   status('Accendo la fotocamera…');
   try{
@@ -209,16 +211,15 @@ async function camStart(){
   }
   const v=$('icVideo'); v.srcObject=C.stream; v.muted=true; v.setAttribute('playsinline','');
   try{ await v.play(); }catch(e){}
-  $('icCamBtn').classList.add('hidden');
   try{ await engineInit(); }catch(e){ status('Non riesco a caricare il lettore di barcode (serve internet). Usa la ricerca per nome.'); return; }
-  status('Inquadra il barcode del pacchetto');
+  status('Inquadra il barcode: ti porto alla riga');
   loop();
 }
 function camStop(){
   clearTimeout(C.timer); C.timer=0;
   if(C.stream){ C.stream.getTracks().forEach(t=>t.stop()); C.stream=null; }
   const v=$('icVideo'); if(v) v.srcObject=null;
-  const b=$('icCamBtn'); if(b) b.classList.remove('hidden');
+  const b=$('icCamBox'); if(b) b.classList.add('hidden');
 }
 async function detect(){
   const v=$('icVideo'); if(!v || !v.videoWidth) return null;
@@ -232,7 +233,7 @@ async function detect(){
 }
 async function loop(){
   if(!C.stream) return;
-  if(!C.paused && !C.working){
+  if(!C.paused && !C.working && true){
     C.working=true;
     try{ const code=await detect(); if(code) onCode(code); }catch(e){}
     C.working=false;
@@ -252,7 +253,7 @@ function onCode(raw){
   }
   try{ navigator.vibrate&&navigator.vibrate(60); }catch(e){}
   status('Trovato: '+nomeP(r.prod));
-  showCard(r.prod);
+  goRow(r.prod);
 }
 
 /* ---------- applica ---------- */
@@ -308,32 +309,26 @@ async function restart(){
 const ACT = {
   restart: ()=>restart(),
   close: ()=>uscitaSalvata(),
-  cam: ()=>camStart(),
-  tabTodo: ()=>{ C.tab='todo'; render(); },
-  tabDone: ()=>{ C.tab='done'; render(); },
-  pick: v=>{ const p=S.byCode.get(v); if(p) showCard(p); },
-  minus: ()=>{ const i=$('icQty'); i.value=String(Math.max(0,(parseInt(i.value,10)||0)-1)); },
-  plus: ()=>{ const i=$('icQty'); i.value=String((parseInt(i.value,10)||0)+1); },
-  cancelCard: ()=>closeCard(),
-  saveCard: ()=>saveCard(),
+  cam: ()=>{ if(C.stream) camStop(); else camStart(); },
+  toggle: ()=>{ C.tab = C.tab==='todo'?'all':'todo'; render(); },
+  minus: c=>bump(c,-1),
+  plus: c=>bump(c,1),
   apply: ()=>apply(),
   zero: ()=>zero()
 };
 
 async function start(){
   if(!S.loaded){ showWarning('Catalogo non ancora caricato.','ATTENDI'); return; }
-  ensure(); load(); C.tab='todo'; C.q=''; $('icSearch').value=''; C.paused=false; C.last=''; closeCardQuiet();
+  ensure(); load(); C.tab='all'; C.q=''; $('icSearch').value=''; C.paused=false; C.last='';
   C.invId=null; C.srv='pending'; C.dirty=false;
-  $('icModal').classList.remove('hidden'); status('Premi il pulsante verde per accendere la fotocamera');
+  $('icModal').classList.remove('hidden');
   render();
   await resumeFromServer();
   render();
-  if(C.counts.size) status('Conta ripresa: '+C.counts.size+' prodotti già contati. Premi il pulsante verde per continuare');
 }
-function closeCardQuiet(){ C.cur=null; const c=$('icCard'); if(c) c.classList.add('hidden'); }
-function close(){ camStop(); closeCardQuiet(); const m=$('icModal'); if(m) m.classList.add('hidden'); if(typeof refocus==='function') refocus(); }
+function close(){ camStop(); const m=$('icModal'); if(m) m.classList.add('hidden'); if(typeof refocus==='function') refocus(); }
 
 document.addEventListener('visibilitychange', ()=>{ if(document.hidden && C.dirty) flush(); });
 window.invCamStart = start;
-window.__icTest = { C, onCode, render, saveCard, showCard };
+window.__icTest = { C, onCode, render, setQ, goRow };
 })();
